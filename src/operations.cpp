@@ -15,28 +15,38 @@ namespace snapbox {
 namespace {
 
 using std::chrono::duration_cast;
+using std::chrono::milliseconds;
 using std::chrono::nanoseconds;
 using std::chrono::seconds;
 
 // C++17 does not say when the file clock starts, and every library picks a
 // different date. The gap to the system clock is a whole number of seconds, so
 // it can be measured once and rounded.
-nanoseconds file_clock_offset() {
-    static const nanoseconds offset = [] {
-        const auto sys = duration_cast<nanoseconds>(std::chrono::system_clock::now().time_since_epoch());
-        const auto file = duration_cast<nanoseconds>(fs::file_time_type::clock::now().time_since_epoch());
-        return nanoseconds(std::chrono::round<seconds>(sys - file));
+//
+// Windows counts from the year 1601, which does not fit in 64 bits as
+// nanoseconds. Whole seconds are therefore handled apart from the rest.
+seconds file_clock_offset() {
+    static const seconds offset = [] {
+        const auto sys = duration_cast<milliseconds>(std::chrono::system_clock::now().time_since_epoch());
+        const auto file = duration_cast<milliseconds>(fs::file_time_type::clock::now().time_since_epoch());
+        return std::chrono::round<seconds>(sys - file);
     }();
     return offset;
 }
 
 std::int64_t to_unix_ns(fs::file_time_type t) {
-    return (duration_cast<nanoseconds>(t.time_since_epoch()) + file_clock_offset()).count();
+    const auto since_epoch = t.time_since_epoch();
+    const auto whole = std::chrono::floor<seconds>(since_epoch);
+    const auto rest = duration_cast<nanoseconds>(since_epoch - whole);
+    return (nanoseconds(whole + file_clock_offset()) + rest).count();
 }
 
 fs::file_time_type from_unix_ns(std::int64_t ns) {
-    return fs::file_time_type(
-        duration_cast<fs::file_time_type::duration>(nanoseconds(ns) - file_clock_offset()));
+    using FileDuration = fs::file_time_type::duration;
+    const auto whole = std::chrono::floor<seconds>(nanoseconds(ns));
+    const auto rest = nanoseconds(ns) - whole;
+    return fs::file_time_type(duration_cast<FileDuration>(whole - file_clock_offset()) +
+                              duration_cast<FileDuration>(rest));
 }
 
 unsigned mode_of(const fs::file_status& status) {
